@@ -5,8 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 APP_TITLE = (
-    "Risk Prediction and Stratification for older adult "
-    "with cardiometabolic multimorbidity"
+    "Risk Prediction and stratification for older adults with cardiometabolic multimorbidity"
 )
 
 st.set_page_config(
