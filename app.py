@@ -4,8 +4,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+APP_TITLE = (
+    "Risk Prediction and Stratification for older adult "
+    "with cardiometabolic multimorbidity"
+)
+
 st.set_page_config(
-    page_title="Risk Prediction and Stratification for older adult with cardiometabolic multimorbidity",
+    page_title=APP_TITLE,
     page_icon="❤️",
     layout="wide",
 )
@@ -93,9 +98,6 @@ MEASUREMENT_VARIABLES = {
     "bun",
 }
 
-# Laboratory input display order.
-# Variables that exist in the coefficient file will be displayed
-# in this order. Any other laboratory variables will be appended afterward.
 LABORATORY_DISPLAY_ORDER = [
     "hb",
     "fbg",
@@ -113,31 +115,53 @@ LABORATORY_DISPLAY_ORDER = [
 
 def clean_dataframe(df):
     df = df.copy()
-    df.columns = [str(col).strip() for col in df.columns]
+    df.columns = [
+        str(col).strip()
+        for col in df.columns
+    ]
 
     for col in df.columns:
         if df[col].dtype == object:
-            df[col] = df[col].astype(str).str.strip()
+            df[col] = (
+                df[col]
+                .astype(str)
+                .str.strip()
+            )
 
     return df
 
 @st.cache_data
 def load_model():
     coef_df = clean_dataframe(
-        pd.read_excel(COEF_FILE, engine="openpyxl")
+        pd.read_excel(
+            COEF_FILE,
+            engine="openpyxl",
+        )
     )
+
     range_df = clean_dataframe(
-        pd.read_excel(RANGE_FILE, engine="openpyxl")
+        pd.read_excel(
+            RANGE_FILE,
+            engine="openpyxl",
+        )
     )
+
     cut_df = clean_dataframe(
-        pd.read_excel(CUT_FILE, engine="openpyxl")
+        pd.read_excel(
+            CUT_FILE,
+            engine="openpyxl",
+        )
     )
 
     variable_col = next(
         (
             col
             for col in coef_df.columns
-            if col.lower() in {"variable", "var_name"}
+            if col.lower()
+            in {
+                "variable",
+                "var_name",
+            }
         ),
         coef_df.columns[0],
     )
@@ -146,7 +170,12 @@ def load_model():
         (
             col
             for col in coef_df.columns
-            if col.lower() in {"coefficient", "coef", "beta"}
+            if col.lower()
+            in {
+                "coefficient",
+                "coef",
+                "beta",
+            }
         ),
         coef_df.columns[1],
     )
@@ -155,7 +184,8 @@ def load_model():
         (
             col
             for col in coef_df.columns
-            if col.lower() in {
+            if col.lower()
+            in {
                 "center_value",
                 "center",
                 "mean",
@@ -204,7 +234,9 @@ def load_model():
     )
 
     coef_df = coef_df.loc[
-        ~coef_df["Variable"].str.lower().isin(
+        ~coef_df["Variable"]
+        .str.lower()
+        .isin(
             {
                 "center",
                 "center_value",
@@ -228,12 +260,9 @@ def load_model():
         .str.strip()
     )
 
-    range_df["var_name2"] = range_df["var_name2"].fillna(
-        range_df["Variable"]
-    )
-
     range_df["var_name2"] = (
         range_df["var_name2"]
+        .fillna(range_df["Variable"])
         .astype(str)
         .str.strip()
     )
@@ -292,8 +321,12 @@ def get_display_name(variable, range_df):
         range_df,
     )
 
-    if row is not None and pd.notna(row["var_name2"]):
-        name = str(row["var_name2"]).strip()
+    if row is not None and pd.notna(
+        row["var_name2"]
+    ):
+        name = str(
+            row["var_name2"]
+        ).strip()
 
         if name and name.lower() != "nan":
             return name
@@ -309,20 +342,30 @@ def get_default_value(variable, range_df):
         range_df,
     )
 
-    if row is None or pd.isna(row["start_value"]):
+    if row is None or pd.isna(
+        row["start_value"]
+    ):
         return 0.0
 
-    return float(row["start_value"])
+    return float(
+        row["start_value"]
+    )
 
 def get_user_inputs(coef_df, range_df):
     raw = {}
-    model_vars = get_model_variables(coef_df)
-
-    st.markdown(
-        "# ❤️ Cardiometabolic Multimorbidity Risk Prediction"
+    model_vars = get_model_variables(
+        coef_df
     )
 
-    st.subheader("Demographic characteristics")
+    # 页面内显示的主标题
+    st.markdown(
+        f"# ❤️ {APP_TITLE}"
+    )
+
+    st.subheader(
+        "Demographic characteristics"
+    )
+
     demo = st.columns(4)
 
     with demo[0]:
@@ -360,10 +403,14 @@ def get_user_inputs(coef_df, range_df):
             list(EDUCATION_OPTIONS),
         )
 
-        for variable in CATEGORICAL_GROUPS["Education"]:
+        for variable in CATEGORICAL_GROUPS[
+            "Education"
+        ]:
             raw[variable] = 0
 
-        selected = EDUCATION_OPTIONS[education]
+        selected = EDUCATION_OPTIONS[
+            education
+        ]
 
         if selected in model_vars:
             raw[selected] = 1
@@ -404,8 +451,11 @@ def get_user_inputs(coef_df, range_df):
         )
 
         raw["smoking_status3"] = (
-            int(smoking == "Current smoker")
-            if "smoking_status3" in model_vars
+            int(
+                smoking == "Current smoker"
+            )
+            if "smoking_status3"
+            in model_vars
             else 0
         )
 
@@ -417,7 +467,9 @@ def get_user_inputs(coef_df, range_df):
             list(ADL_OPTIONS),
         )
 
-        for variable in CATEGORICAL_GROUPS["ADL"]:
+        for variable in CATEGORICAL_GROUPS[
+            "ADL"
+        ]:
             raw[variable] = 0
 
         selected = ADL_OPTIONS[adl]
@@ -444,7 +496,9 @@ def get_user_inputs(coef_df, range_df):
 
         raw["_srh_label"] = srh
 
-    st.subheader("Cardiometabolic conditions")
+    st.subheader(
+        "Cardiometabolic conditions"
+    )
 
     conditions = st.columns(5)
 
@@ -494,7 +548,9 @@ def get_user_inputs(coef_df, range_df):
 
     raw["_condition_count"] = condition_count
 
-    st.subheader("Physical examination")
+    st.subheader(
+        "Physical examination"
+    )
 
     physical = st.columns(4)
 
@@ -519,7 +575,8 @@ def get_user_inputs(coef_df, range_df):
         )
 
     bmi = float(
-        weight / ((height / 100.0) ** 2)
+        weight
+        / ((height / 100.0) ** 2)
     )
 
     if "BMI" in model_vars:
@@ -553,7 +610,6 @@ def get_user_inputs(coef_df, range_df):
                 )
             )
 
-    # Arrange laboratory variables in the requested order.
     laboratory_vars = [
         variable
         for variable in LABORATORY_DISPLAY_ORDER
@@ -562,8 +618,6 @@ def get_user_inputs(coef_df, range_df):
         and variable not in PHYSICAL_VARIABLES
     ]
 
-    # Preserve any additional laboratory variables that may exist
-    # in the coefficient file.
     remaining_laboratory_vars = [
         variable
         for variable in coef_df["Variable"]
@@ -577,7 +631,9 @@ def get_user_inputs(coef_df, range_df):
     )
 
     if laboratory_vars:
-        st.subheader("Laboratory measurements")
+        st.subheader(
+            "Laboratory measurements"
+        )
 
         lab_columns = st.columns(
             len(laboratory_vars)
@@ -646,7 +702,9 @@ def calculate_score(raw, coef_df, range_df):
 
         if variable in CONTINUOUS_VARIABLES:
             model_value = value
-            condition = f"{value:.0f} years"
+            condition = (
+                f"{value:.0f} years"
+            )
 
         elif range_row is not None:
             low = range_row["Low"]
@@ -686,7 +744,9 @@ def calculate_score(raw, coef_df, range_df):
             condition,
         )
 
-    for group_name, variables in CATEGORICAL_GROUPS.items():
+    for group_name, variables in (
+        CATEGORICAL_GROUPS.items()
+    ):
         included = [
             variable
             for variable in variables
@@ -699,8 +759,8 @@ def calculate_score(raw, coef_df, range_df):
         group_score = 0.0
 
         for variable in included:
-            contribution, _ = contribution_for(
-                variable
+            contribution, _ = (
+                contribution_for(variable)
             )
 
             group_score += contribution
@@ -731,8 +791,8 @@ def calculate_score(raw, coef_df, range_df):
         if variable in processed:
             continue
 
-        contribution, condition = contribution_for(
-            variable
+        contribution, condition = (
+            contribution_for(variable)
         )
 
         score += contribution
@@ -747,7 +807,9 @@ def calculate_score(raw, coef_df, range_df):
             )
 
         elif variable == "CMM_counts2":
-            name = "Multimorbidity count >= 3"
+            name = (
+                "Multimorbidity count >= 3"
+            )
 
         elif variable == "smoking_status3":
             name = (
@@ -804,6 +866,7 @@ def calculate_score(raw, coef_df, range_df):
 
 def render_result_cards(score, threshold):
     low_risk = score <= threshold
+
     risk_label = (
         "Low risk"
         if low_risk
@@ -996,13 +1059,17 @@ def main():
             range_df,
         )
 
-        st.subheader("Prediction result")
+        st.subheader(
+            "Prediction result"
+        )
+
         render_result_cards(
             score,
             risk_cut,
         )
 
         st.divider()
+
         st.subheader(
             "Contributing risk indicators"
         )
