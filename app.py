@@ -442,21 +442,21 @@ def get_user_inputs(coef_df, range_df):
     with physical[0]:
         height = st.number_input(
             "Height (cm)",
-            min_value=50.0,
-            max_value=250.0,
-            value=float(starts["Height"]),
-            step=0.01,
-            format="%.2f",
+            min_value=50,
+            max_value=250,
+            value=int(round(float(starts["Height"]))),
+            step=1,
+            format="%d",
         )
 
     with physical[1]:
         weight = st.number_input(
             "Weight (kg)",
-            min_value=20.0,
-            max_value=250.0,
-            value=float(starts["Weight"]),
-            step=0.01,
-            format="%.2f",
+            min_value=20,
+            max_value=250,
+            value=int(round(float(starts["Weight"]))),
+            step=1,
+            format="%d",
         )
 
     bmi = float(
@@ -771,9 +771,6 @@ def render_result_cards(score, threshold, risks):
                 f'color:{color};"><div style="font-size:16px;">{label}</div>'
                 f'<div style="font-size:30px;font-weight:700;margin-top:6px;">'
                 f'{value}</div></div>', unsafe_allow_html=True)
-    st.caption(
-        f"Low risk: score ≤ {threshold:.4f}; high risk: score > {threshold:.4f}. "
-        "Classification uses the fixed training-derived 90th-percentile cutoff.")
 
 
 def render_contribution_chart(detail_df):
@@ -876,7 +873,7 @@ def render_contribution_chart(detail_df):
         ),
     )
 
-    st.caption("Red: increases the score. Blue: decreases the score. Zero contributions are omitted. Contributions are on the log-hazard scale relative to the model reference, not changes in mortality probability.")
+    st.caption("All factors with nonzero contributions to the risk score are shown; factors with zero contributions are omitted.")
     st.plotly_chart(
         fig,
         use_container_width=True,
