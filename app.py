@@ -1,13 +1,3 @@
-###重新计算危险评分risk score，3年mortaliyt risk，5年mortality risk
-###变量中分类变量的cox的coefficient * value进行计算，coefficient value在cox_coefficients.xlsx文件里面
-###cox_coefficients.xlsx文件里面的变量就是最终cox模型需要纳入的变量
-###相对上一版的话变量有所修改，bmi同样靠输入身高体重计算，CMM counts靠输入Hypertension Diabetes Stroke Heart disease进行计算，至少有两种
-###另一个表，var_range_0.9_all.xlsx，是所有选中的体格血检指标的上下临界值（>上界或<下界就是异常）
-###risk score的切点在risk_cut.xlsx，高于是high risk，低于或等于的是low-risk，用不同颜色
-###https://github.com/huanzi41/cmm-rs之前放在这里，现在要修改下
-###3年和5年mortality risk计算的r代码是survival_rate.R，网页计算时候要用同样逻辑
-###3年和5年训练集基线在base_sur_cox.xlsx里面
-
 from pathlib import Path
 
 import math
@@ -535,21 +525,20 @@ def get_user_inputs(coef_df, range_df):
             laboratory_vars
         ):
             with lab_columns[index % len(lab_columns)]:
-                raw[variable] = float(
-                    st.number_input(
-                        get_display_name(
-                            variable,
-                            range_df,
-                        ),
+                default = get_default_value(variable, range_df)
+                if variable == "plt":
+                    value = st.number_input(
+                        get_display_name(variable, range_df),
+                        min_value=0, value=int(round(default)),
+                        step=1, format="%d")
+                else:
+                    value = st.number_input(
+                        get_display_name(variable, range_df),
                         min_value=0.0,
-                        value=get_default_value(
-                            variable,
-                            range_df,
-                        ),
-                        step=0.01,
-                        format="%.2f",
-                    )
-                )
+                        value=round(default, 1) if variable == "hb" else default,
+                        step=0.1 if variable == "hb" else 0.01,
+                        format="%.1f" if variable == "hb" else "%.2f")
+                raw[variable] = float(value)
 
     return raw, condition_count
 
@@ -873,7 +862,7 @@ def render_contribution_chart(detail_df):
         ),
     )
 
-    st.caption("All factors with nonzero contributions to the risk score are shown; factors with zero contributions are omitted.")
+    st.caption("All factors with nonzero contributions to the risk score are shown.")
     st.plotly_chart(
         fig,
         use_container_width=True,
