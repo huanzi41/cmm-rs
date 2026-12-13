@@ -1,5 +1,16 @@
+###重新计算危险评分risk score，3年mortaliyt risk，5年mortality risk
+###变量中分类变量的cox的coefficient * value进行计算，coefficient value在cox_coefficients.xlsx文件里面
+###cox_coefficients.xlsx文件里面的变量就是最终cox模型需要纳入的变量
+###相对上一版的话变量有所修改，bmi同样靠输入身高体重计算，CMM counts靠输入Hypertension Diabetes Stroke Heart disease进行计算，至少有两种
+###另一个表，var_range_0.9_all.xlsx，是所有选中的体格血检指标的上下临界值（>上界或<下界就是异常）
+###risk score的切点在risk_cut.xlsx，高于是high risk，低于或等于的是low-risk，用不同颜色
+###https://github.com/huanzi41/cmm-rs之前放在这里，现在要修改下
+###3年和5年mortality risk计算的r代码是survival_rate.R，网页计算时候要用同样逻辑
+###3年和5年训练集基线在base_sur_cox.xlsx里面
+
 from pathlib import Path
 
+import math
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -15,11 +26,12 @@ st.set_page_config(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-COEF_FILE = BASE_DIR / "cox_coefficients.csv"
-RANGE_FILE = BASE_DIR / "var_cp_all2_0.9.csv"
-CUT_FILE = BASE_DIR / "risk_cut.csv"
+COEF_FILE = BASE_DIR / "cox_coefficients.xlsx"
+RANGE_FILE = BASE_DIR / "var_range_0.9_all.xlsx"
+CUT_FILE = BASE_DIR / "risk_cut.xlsx"
 
-DISPLAY_RISK_CUTOFF = 1.11
+BASE_SUR_FILE = BASE_DIR / "base_sur_cox.xlsx"
+START_FILE = BASE_DIR / "start_val.xlsx"
 CONTINUOUS_VARIABLES = {"Age"}
 
 CATEGORICAL_GROUPS = {
@@ -61,19 +73,19 @@ VARIABLE_LABELS = {
     "SRH": "Self-rated health",
     "CMM_counts2": "Multimorbidity count",
     "BMI": "BMI",
-    "SP": "Systolic blood pressure",
-    "DP": "Diastolic blood pressure",
-    "hb": "Haemoglobin",
-    "wbc": "White blood cell count",
-    "plt": "Platelet count",
-    "fbg": "Fasting blood glucose",
-    "scr": "Serum creatinine",
-    "tc": "Total cholesterol",
+    "SP": "Systolic blood pressure (mmHg)",
+    "DP": "Diastolic blood pressure (mmHg)",
+    "hb": "Haemoglobin (g/dL)",
+    "wbc": "White blood cell count (10^9/L)",
+    "plt": "Platelet count (10^9/L)",
+    "fbg": "Fasting blood glucose (mmol/L)",
+    "scr": "Serum creatinine (µmol/L)",
+    "tc": "Total cholesterol (mmol/L)",
     "tg": "Triglycerides",
     "ldl": "LDL cholesterol",
     "ldl-c": "LDL-C",
-    "hdl": "HDL cholesterol",
-    "bun": "Blood urea nitrogen",
+    "hdl": "HDL cholesterol (mmol/L)",
+    "bun": "Blood urea nitrogen (mmol/L)",
     "smoking_status3": "Smoking status",
 }
 
@@ -131,171 +143,37 @@ def clean_dataframe(df):
 
 @st.cache_data
 def load_model():
-    coef_df = clean_dataframe(
-        pd.read_excel(
-            COEF_FILE,
-            engine="openpyxl",
-        )
-    )
+    coef_df = pd.read_excel(COEF_FILE)
+    # Center_value已经是beta*模型参考值，不能改用mean或再次乘beta
+    coef_df = coef_df.rename(columns={"coefficient": "Coefficient", "Center_value": "center_value"})
+    coef_df["Variable"] = coef_df["Variable"].str.strip()
+    for col in ["Coefficient", "center_value"]:
+        coef_df[col] = pd.to_numeric(coef_df[col], errors="raise")
+    if coef_df["Variable"].duplicated().any():
+        raise ValueError("Duplicate model terms in coefficient file.")
+    starts = pd.read_excel(START_FILE).set_index("Variable")["Start"].to_dict()
+    range_df = pd.read_excel(RANGE_FILE).rename(columns={
+        "var_name": "Variable", "low_range": "Low", "high_range": "High"})
+    range_df["var_name2"] = range_df["Variable"].map(VARIABLE_LABELS)
+    range_df["start_value"] = range_df["Variable"].map(starts)
+    range_df["start_value"] = pd.to_numeric(range_df["start_value"], errors="coerce")
+    # 年龄、身高、体重及分类默认值也读取start_val
+    coef_df.attrs["starts"] = starts
+    base = pd.read_excel(BASE_SUR_FILE).set_index("time")["rate"]
+    coef_df.attrs["baseline_survival"] = {int(t): float(v) for t,v in base.items()}
+    cutoff = float(pd.read_excel(CUT_FILE)["quantiles_train"].iloc[0])
+    return coef_df, range_df, cutoff
 
-    range_df = clean_dataframe(
-        pd.read_excel(
-            RANGE_FILE,
-            engine="openpyxl",
-        )
-    )
 
-    cut_df = clean_dataframe(
-        pd.read_excel(
-            CUT_FILE,
-            engine="openpyxl",
-        )
-    )
-
-    variable_col = next(
-        (
-            col
-            for col in coef_df.columns
-            if col.lower()
-            in {
-                "variable",
-                "var_name",
-            }
-        ),
-        coef_df.columns[0],
-    )
-
-    coefficient_col = next(
-        (
-            col
-            for col in coef_df.columns
-            if col.lower()
-            in {
-                "coefficient",
-                "coef",
-                "beta",
-            }
-        ),
-        coef_df.columns[1],
-    )
-
-    center_col = next(
-        (
-            col
-            for col in coef_df.columns
-            if col.lower()
-            in {
-                "center_value",
-                "center",
-                "mean",
-            }
-        ),
-        None,
-    )
-
-    coef_df = coef_df.rename(
-        columns={
-            variable_col: "Variable",
-            coefficient_col: "Coefficient",
-        }
-    )
-
-    if center_col is None:
-        coef_df["center_value"] = 0.0
-    else:
-        coef_df = coef_df.rename(
-            columns={
-                center_col: "center_value",
-            }
-        )
-
-    coef_df["Variable"] = (
-        coef_df["Variable"]
-        .astype(str)
-        .str.strip()
-    )
-
-    coef_df["Coefficient"] = pd.to_numeric(
-        coef_df["Coefficient"],
-        errors="coerce",
-    )
-
-    coef_df["center_value"] = pd.to_numeric(
-        coef_df["center_value"],
-        errors="coerce",
-    ).fillna(0.0)
-
-    coef_df = coef_df.dropna(
-        subset=[
-            "Variable",
-            "Coefficient",
-        ]
-    )
-
-    coef_df = coef_df.loc[
-        ~coef_df["Variable"]
-        .str.lower()
-        .isin(
-            {
-                "center",
-                "center_value",
-            }
-        )
-    ].copy()
-
-    range_df = range_df.iloc[:, :5].copy()
-
-    range_df.columns = [
-        "Variable",
-        "Low",
-        "High",
-        "var_name2",
-        "start_value",
-    ]
-
-    range_df["Variable"] = (
-        range_df["Variable"]
-        .astype(str)
-        .str.strip()
-    )
-
-    range_df["var_name2"] = (
-        range_df["var_name2"]
-        .fillna(range_df["Variable"])
-        .astype(str)
-        .str.strip()
-    )
-
-    range_df["Low"] = pd.to_numeric(
-        range_df["Low"],
-        errors="coerce",
-    )
-
-    range_df["High"] = pd.to_numeric(
-        range_df["High"],
-        errors="coerce",
-    )
-
-    range_df["start_value"] = pd.to_numeric(
-        range_df["start_value"],
-        errors="coerce",
-    )
-
-    cut_values = pd.to_numeric(
-        cut_df.stack(),
-        errors="coerce",
-    ).dropna()
-
-    if cut_values.empty:
-        raise ValueError(
-            "No valid risk cutoff was found in risk_cut.csv."
-        )
-
-    return (
-        coef_df,
-        range_df,
-        float(cut_values.iloc[0]),
-    )
+def mortality_risks(score, baseline_survival):
+    result = {}
+    for year in (3, 5):
+        s0 = baseline_survival[year]
+        if not 0 < s0 <= 1:
+            raise ValueError("Baseline survival must be in (0, 1].")
+        log_h = math.log(-math.log(s0)) + score if s0 < 1 else -math.inf
+        result[year] = 1.0 if log_h > 700 else -math.expm1(-math.exp(log_h))
+    return result
 
 def get_range_row(variable, range_df):
     rows = range_df.loc[
@@ -352,6 +230,7 @@ def get_default_value(variable, range_df):
 
 def get_user_inputs(coef_df, range_df):
     raw = {}
+    starts = coef_df.attrs["starts"]
     model_vars = get_model_variables(
         coef_df
     )
@@ -372,9 +251,9 @@ def get_user_inputs(coef_df, range_df):
             raw["Age"] = float(
                 st.number_input(
                     "Age (years)",
-                    min_value=0,
-                    max_value=120,
-                    value=70,
+                    min_value=65,
+                    max_value=105,
+                    value=int(float(starts["Age"])),
                     step=1,
                 )
             )
@@ -388,6 +267,7 @@ def get_user_inputs(coef_df, range_df):
                 "Female",
                 "Male",
             ],
+            index=["Female", "Male"].index(str(starts["Sex"])),
         )
 
         raw["Sex"] = (
@@ -400,6 +280,7 @@ def get_user_inputs(coef_df, range_df):
         education = st.selectbox(
             "Education",
             list(EDUCATION_OPTIONS),
+            index={"primary": 2, "middle": 3, "high_vocation": 4, "college_above": 6}.get(str(starts["Education"]), 0),
         )
 
         for variable in CATEGORICAL_GROUPS[
@@ -423,6 +304,7 @@ def get_user_inputs(coef_df, range_df):
                 "Partnered",
                 "Unpartnered",
             ],
+            index=int(str(starts["marital_status"]) != "partnered"),
         )
 
         raw["marital_status"] = (
@@ -447,6 +329,7 @@ def get_user_inputs(coef_df, range_df):
                 "Ex-smoker",
                 "Current smoker",
             ],
+            index={"never": 0, "ex": 1, "smoker": 2}[str(starts["smoking_status"])],
         )
 
         raw["smoking_status3"] = (
@@ -458,12 +341,14 @@ def get_user_inputs(coef_df, range_df):
             else 0
         )
 
+        raw["smoking_status2"] = int(smoking == "Ex-smoker")
         raw["_smoking_label"] = smoking
 
     with health[1]:
         adl = st.selectbox(
             "ADL",
             list(ADL_OPTIONS),
+            index=["independent", "mild", "moderate", "complete"].index(str(starts["ADL"])),
         )
 
         for variable in CATEGORICAL_GROUPS[
@@ -485,6 +370,7 @@ def get_user_inputs(coef_df, range_df):
                 "Optimal",
                 "Suboptimal",
             ],
+            index=int(str(starts["SRH"]) != "Optimal"),
         )
 
         raw["SRH"] = (
@@ -541,9 +427,8 @@ def get_user_inputs(coef_df, range_df):
             "Please select at least two cardiometabolic conditions."
         )
 
-    raw["CMM_counts2"] = int(
-        condition_count >= 3
-    )
+    raw["CMM_counts3"] = int(condition_count == 3)
+    raw["CMM_counts4"] = int(condition_count == 4)
 
     raw["_condition_count"] = condition_count
 
@@ -555,20 +440,20 @@ def get_user_inputs(coef_df, range_df):
 
     with physical[0]:
         height = st.number_input(
-            "Height",
+            "Height (cm)",
             min_value=50.0,
             max_value=250.0,
-            value=165.0,
+            value=float(starts["Height"]),
             step=0.01,
             format="%.2f",
         )
 
     with physical[1]:
         weight = st.number_input(
-            "Weight",
+            "Weight (kg)",
             min_value=20.0,
             max_value=250.0,
-            value=65.0,
+            value=float(starts["Weight"]),
             step=0.01,
             format="%.2f",
         )
@@ -631,17 +516,17 @@ def get_user_inputs(coef_df, range_df):
 
     if laboratory_vars:
         st.subheader(
-            "Laboratory measurements"
+            "Blood pressure and laboratory measurements"
         )
 
         lab_columns = st.columns(
-            len(laboratory_vars)
+            min(4, len(laboratory_vars))
         )
 
         for index, variable in enumerate(
             laboratory_vars
         ):
-            with lab_columns[index]:
+            with lab_columns[index % len(lab_columns)]:
                 raw[variable] = float(
                     st.number_input(
                         get_display_name(
@@ -687,12 +572,7 @@ def calculate_score(raw, coef_df, range_df):
             ]
         )
 
-        value = float(
-            raw.get(
-                variable,
-                0.0,
-            )
-        )
+        value = float(raw[variable])
 
         range_row = get_range_row(
             variable,
@@ -805,12 +685,12 @@ def calculate_score(raw, coef_df, range_df):
                 f"{raw.get('Age', 0):.0f} years"
             )
 
-        elif variable == "CMM_counts2":
+        elif variable in {"CMM_counts3", "CMM_counts4"}:
             name = (
-                "Multimorbidity count >= 3"
+                f"Multimorbidity count: {raw['_condition_count']}"
             )
 
-        elif variable == "smoking_status3":
+        elif variable in {"smoking_status2", "smoking_status3"}:
             name = (
                 "Smoking status: "
                 f"{raw.get('_smoking_label', 'Current smoker')}"
@@ -921,9 +801,9 @@ def render_result_cards(score, threshold):
 
     st.caption(
         "Risk assessment is classified into two categories: "
-        f"low risk (<={DISPLAY_RISK_CUTOFF:.2f}) and "
-        f"high risk (>{DISPLAY_RISK_CUTOFF:.2f}). "
-        "The value 1.11 represents the 90th percentile of the risk score "
+        f"low risk (<={threshold:.2f}) and "
+        f"high risk (>{threshold:.2f}). "
+        f"The cutoff {threshold:.4f} represents the 90th percentile of the risk score "
         "among older adults with cardiometabolic multimorbidity in Shenzhen."
     )
 
@@ -1027,6 +907,7 @@ def render_contribution_chart(detail_df):
         ),
     )
 
+    st.caption("Positive contributions only, on the log-hazard scale relative to the model reference. Negative contributions are omitted; displayed bars do not sum to the total score.")
     st.plotly_chart(
         fig,
         use_container_width=True,
@@ -1067,10 +948,15 @@ def main():
             risk_cut,
         )
 
+        risks = mortality_risks(score, coef_df.attrs["baseline_survival"])
+        r3, r5 = st.columns(2)
+        r3.metric("3-year mortality risk", f"{risks[3]:.1%}")
+        r5.metric("5-year mortality risk", f"{risks[5]:.1%}")
+
         st.divider()
 
         st.subheader(
-            "Contributing risk indicators"
+            "Positive contributions to the risk score"
         )
 
         if detail_df.empty:
