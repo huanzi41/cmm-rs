@@ -92,6 +92,7 @@ VARIABLE_LABELS = {
 PHYSICAL_VARIABLES = {
     "BMI",
     "SP",
+    "DP",
 }
 
 MEASUREMENT_VARIABLES = {
@@ -436,7 +437,7 @@ def get_user_inputs(coef_df, range_df):
         "Physical examination"
     )
 
-    physical = st.columns(4)
+    physical = st.columns(5)
 
     with physical[0]:
         height = st.number_input(
@@ -494,6 +495,13 @@ def get_user_inputs(coef_df, range_df):
                 )
             )
 
+    if "DP" in model_vars:
+        with physical[4]:
+            raw["DP"] = float(st.number_input(
+                get_display_name("DP", range_df),
+                min_value=0, max_value=200,
+                value=int(round(get_default_value("DP", range_df))), step=1))
+
     laboratory_vars = [
         variable
         for variable in LABORATORY_DISPLAY_ORDER
@@ -516,7 +524,7 @@ def get_user_inputs(coef_df, range_df):
 
     if laboratory_vars:
         st.subheader(
-            "Blood pressure and laboratory measurements"
+            "Laboratory measurements"
         )
 
         lab_columns = st.columns(
@@ -647,7 +655,7 @@ def calculate_score(raw, coef_df, range_df):
 
         score += group_score
 
-        if group_score > 0:
+        if group_score != 0:
             label_key = (
                 f"_{group_name.lower()}_label"
             )
@@ -676,7 +684,7 @@ def calculate_score(raw, coef_df, range_df):
 
         score += contribution
 
-        if contribution <= 0:
+        if contribution == 0:
             continue
 
         if variable == "Age":
@@ -743,69 +751,30 @@ def calculate_score(raw, coef_df, range_df):
 
     return score, details_df
 
-def render_result_cards(score, threshold):
+def render_result_cards(score, threshold, risks):
     low_risk = score <= threshold
-
-    risk_label = (
-        "Low risk"
-        if low_risk
-        else "High risk"
+    color, background, border = (
+        ("#1D4ED8", "#EFF6FF", "#3B82F6") if low_risk
+        else ("#B91C1C", "#FEF2F2", "#EF4444")
     )
-
-    if low_risk:
-        color = "#1D4ED8"
-        background = "#EFF6FF"
-        border = "#3B82F6"
-    else:
-        color = "#B91C1C"
-        background = "#FEF2F2"
-        border = "#EF4444"
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.markdown(
-            f"""
-            <div style="background:#F8FAFC;border:1px solid #CBD5E1;
-                        border-radius:8px;padding:16px;text-align:center;
-                        min-height:112px;">
-                <div style="font-size:16px;color:#475569;">
-                    Risk score
-                </div>
-                <div style="font-size:30px;font-weight:700;
-                            color:#0F172A;margin-top:6px;">
-                    {score:.4f}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with col2:
-        st.markdown(
-            f"""
-            <div style="background:{background};border:1px solid {border};
-                        border-radius:8px;padding:16px;text-align:center;
-                        min-height:112px;">
-                <div style="font-size:16px;color:{color};">
-                    Risk category
-                </div>
-                <div style="font-size:30px;font-weight:700;
-                            color:{color};margin-top:6px;">
-                    {risk_label}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
+    items = [
+        ("Risk score", f"{score:.4f}"),
+        ("Risk category", "Low risk" if low_risk else "High risk"),
+        ("3-year mortality risk", f"{risks[3]:.1%}"),
+        ("5-year mortality risk", f"{risks[5]:.1%}"),
+    ]
+    for column, (label, value) in zip(st.columns(4), items):
+        with column:
+            st.markdown(
+                f'<div style="background:{background};border:1px solid {border};'
+                f'border-radius:8px;padding:16px;text-align:center;min-height:112px;'
+                f'color:{color};"><div style="font-size:16px;">{label}</div>'
+                f'<div style="font-size:30px;font-weight:700;margin-top:6px;">'
+                f'{value}</div></div>', unsafe_allow_html=True)
     st.caption(
-        "Risk assessment is classified into two categories: "
-        f"low risk (<={threshold:.2f}) and "
-        f"high risk (>{threshold:.2f}). "
-        f"The cutoff {threshold:.4f} represents the 90th percentile of the risk score "
-        "among older adults with cardiometabolic multimorbidity in Shenzhen."
-    )
+        f"Low risk: score ≤ {threshold:.4f}; high risk: score > {threshold:.4f}. "
+        "Classification uses the fixed training-derived 90th-percentile cutoff.")
+
 
 def render_contribution_chart(detail_df):
     plot_df = detail_df.sort_values(
@@ -884,8 +853,8 @@ def render_contribution_chart(detail_df):
         xaxis=dict(
             title="Contribution to risk score",
             range=[
-                0,
-                max_contribution + right_margin,
+                min(0.0, float(plot_df["Contribution"].min())) - right_margin,
+                max(0.0, max_contribution) + right_margin,
             ],
             showgrid=True,
             gridcolor="#E2E8F0",
@@ -907,7 +876,7 @@ def render_contribution_chart(detail_df):
         ),
     )
 
-    st.caption("Positive contributions only, on the log-hazard scale relative to the model reference. Negative contributions are omitted; displayed bars do not sum to the total score.")
+    st.caption("Red: increases the score. Blue: decreases the score. Zero contributions are omitted. Contributions are on the log-hazard scale relative to the model reference, not changes in mortality probability.")
     st.plotly_chart(
         fig,
         use_container_width=True,
@@ -943,25 +912,18 @@ def main():
             "Prediction result"
         )
 
-        render_result_cards(
-            score,
-            risk_cut,
-        )
-
         risks = mortality_risks(score, coef_df.attrs["baseline_survival"])
-        r3, r5 = st.columns(2)
-        r3.metric("3-year mortality risk", f"{risks[3]:.1%}")
-        r5.metric("5-year mortality risk", f"{risks[5]:.1%}")
+        render_result_cards(score, risk_cut, risks)
 
         st.divider()
 
         st.subheader(
-            "Positive contributions to the risk score"
+            "Contributions to the risk score"
         )
 
         if detail_df.empty:
             st.info(
-                "No risk-increasing indicators were identified."
+                "All indicator contributions are zero."
             )
         else:
             render_contribution_chart(
